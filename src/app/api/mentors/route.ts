@@ -16,9 +16,15 @@ export async function GET() {
     orderBy: { name: "asc" },
   })
 
+  const hasSa = !!process.env.GOOGLE_SERVICE_ACCOUNT_KEY
+
   const result = mentors.map(m => ({
     ...m,
+    calendarId: m.calendarId ?? null,
+    // SA 방식: calendarId 있으면 연동된 것으로 표시 (실제 공유 여부는 /api/mentors/[id] GET으로 확인)
+    // OAuth 방식: 기존 토큰 보유 여부
     calendarConnected:
+      (hasSa && !!m.calendarId) ||
       !!m.calendarToken ||
       m.user.accounts.some(a => !!a.refresh_token && !!a.scope?.includes("calendar")),
     user: { image: m.user.image },

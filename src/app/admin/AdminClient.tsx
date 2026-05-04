@@ -8,6 +8,7 @@ import { signOut } from "next-auth/react"
 interface Mentor {
   id: string; name: string; email: string
   expertise?: string | null; company?: string | null; bio?: string | null
+  calendarId?: string | null
   calendarConnected?: boolean
 }
 
@@ -240,15 +241,22 @@ function MentorTab({ mentors, onRefresh, showMsg }: {
     showMsg("멘토 삭제 완료"); onRefresh()
   }
 
-  const handleSendCalendarInvite = async (id: string, name: string) => {
-    if (!confirm(`"${name}" 멘토에게 캘린더 연동 요청 이메일을 발송하시겠습니까?`)) return
-    const res = await fetch(`/api/admin/mentors/${id}/send-calendar-invite`, { method: "POST" })
-    if (!res.ok) return showMsg("이메일 발송 실패", true)
-    showMsg(`${name} 멘토에게 연동 요청 이메일 발송 완료`)
-  }
-
   return (
     <div className="space-y-4 mt-4">
+      {/* 서비스 계정 안내 배너 */}
+      <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 text-sm text-blue-700 flex items-start gap-2">
+        <span className="shrink-0 mt-0.5">ℹ️</span>
+        <div>
+          <span className="font-semibold">캘린더 자동 연동 방식 (서비스 계정)</span>
+          <span className="ml-2 text-blue-500 text-xs">— 멘토가 개별 로그인 없이 캘린더를 공유합니다</span>
+          <p className="mt-1 text-xs text-blue-600">
+            서버에 <code className="bg-blue-100 px-1 rounded">GOOGLE_SERVICE_ACCOUNT_KEY</code>를 설정하면,
+            멘토가 서비스 계정 이메일을 캘린더에 <strong>한 번만 공유</strong>하는 것으로 바쁜 시간이 자동 반영됩니다.
+            각 행의 <strong>안내</strong> 버튼을 눌러 멘토에게 전달할 설정 방법을 확인하세요.
+          </p>
+        </div>
+      </div>
+
       <div className="bg-white rounded-2xl border border-gray-200 p-5">
         <h2 className="font-semibold text-gray-900 mb-3">멘토 추가</h2>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
@@ -279,7 +287,7 @@ function MentorTab({ mentors, onRefresh, showMsg }: {
           />
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[750px]">
+          <table className="w-full min-w-[800px]">
             <thead>
               <tr>
                 <th className={thCls}>분야</th>
@@ -288,7 +296,7 @@ function MentorTab({ mentors, onRefresh, showMsg }: {
                 <th className={thCls}>멘토 소개</th>
                 <th className={thCls}>이메일</th>
                 <th className={thCls}>예약링크</th>
-                <th className={thCls}>캘린더</th>
+                <th className={thCls}>캘린더 연동</th>
                 <th className={thCls}>삭제</th>
               </tr>
             </thead>
@@ -296,7 +304,7 @@ function MentorTab({ mentors, onRefresh, showMsg }: {
               {filtered.length === 0 ? (
                 <tr><td colSpan={8} className="text-center py-10 text-gray-400 text-sm">등록된 멘토가 없습니다</td></tr>
               ) : filtered.map(m => (
-                <MentorRow key={m.id} m={m} appUrl={appUrl} onDelete={handleDelete} onSendInvite={handleSendCalendarInvite} showMsg={showMsg} />
+                <MentorRow key={m.id} m={m} appUrl={appUrl} onDelete={handleDelete} showMsg={showMsg} onCalendarIdSaved={onRefresh} />
               ))}
             </tbody>
           </table>
@@ -306,64 +314,162 @@ function MentorTab({ mentors, onRefresh, showMsg }: {
   )
 }
 
-function MentorRow({ m, appUrl, onDelete, onSendInvite, showMsg }: {
+function MentorRow({ m, appUrl, onDelete, showMsg, onCalendarIdSaved }: {
   m: Mentor; appUrl: string
   onDelete: (id: string, name: string) => void
-  onSendInvite: (id: string, name: string) => void
   showMsg: (msg: string, err?: boolean) => void
+  onCalendarIdSaved: () => void
 }) {
-  const handleCopyCalendarLink = async () => {
+  const [editingCalId, setEditingCalId] = useState(false)
+  const [calIdInput, setCalIdInput] = useState(m.calendarId ?? m.email)
+  const [saving, setSaving] = useState(false)
+  const [shareStatus, setShareStatus] = useState<"ok" | "no_access" | "no_sa" | null>(null)
+  const [checkingShare, setCheckingShare] = useState(false)
+  const [showGuide, setShowGuide] = useState(false)
+  const saEmail = process.env.NEXT_PUBLIC_SA_EMAIL ?? ""
+
+  const handleSaveCalendarId = async () => {
+    setSaving(true)
     try {
-      const res = await fetch(`/api/admin/mentors/${m.id}/send-calendar-invite`)
+      const res = await fetch(`/api/mentors/${m.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ calendarId: calIdInput.trim() }),
+      })
       const data = await res.json()
-      if (!res.ok || !data.url) return showMsg("링크 생성 실패", true)
-      await navigator.clipboard.writeText(data.url)
-      showMsg(`${m.name} 멘토 캘린더 연동 링크 복사됨 — 카카오톡에 붙여넣기 하세요`)
-    } catch {
-      showMsg("링크 복사 실패", true)
+      if (!res.ok) return showMsg("저장 실패", true)
+      setShareStatus(data.shareStatus)
+      setEditingCalId(false)
+      showMsg(`${m.name} 멘토 캘린더 ID 저장됨`)
+      onCalendarIdSaved()
+    } finally {
+      setSaving(false)
     }
   }
 
+  const handleCheckShare = async () => {
+    setCheckingShare(true)
+    try {
+      const res = await fetch(`/api/mentors/${m.id}`)
+      const data = await res.json()
+      setShareStatus(data.shareStatus)
+      if (data.shareStatus === "ok") showMsg(`${m.name} 멘토 캘린더 공유 확인됨 ✓`)
+      else if (data.shareStatus === "no_sa") showMsg("서비스 계정 키가 설정되지 않았습니다", true)
+      else showMsg("캘린더 공유가 확인되지 않습니다. 멘토에게 공유 설정을 요청하세요", true)
+    } finally {
+      setCheckingShare(false)
+    }
+  }
+
+  const statusBadge = () => {
+    if (shareStatus === "ok") return <span className="inline-flex items-center gap-1 bg-green-50 text-green-700 text-xs px-2 py-0.5 rounded-full font-medium whitespace-nowrap">✓ 공유됨</span>
+    if (shareStatus === "no_access") return <span className="inline-flex items-center gap-1 bg-red-50 text-red-600 text-xs px-2 py-0.5 rounded-full font-medium whitespace-nowrap">공유 안됨</span>
+    if (shareStatus === "no_sa") return <span className="inline-flex items-center gap-1 bg-gray-100 text-gray-500 text-xs px-2 py-0.5 rounded-full whitespace-nowrap">SA 미설정</span>
+    if (m.calendarConnected) return <span className="inline-flex items-center gap-1 bg-green-50 text-green-700 text-xs px-2 py-0.5 rounded-full font-medium whitespace-nowrap">연결됨</span>
+    return <span className="inline-flex items-center gap-1 bg-gray-100 text-gray-400 text-xs px-2 py-0.5 rounded-full whitespace-nowrap">미연결</span>
+  }
+
   return (
-    <tr className="hover:bg-gray-50 transition-colors">
-      <td className={tdCls}>
-        {m.expertise
-          ? <div className="flex flex-wrap gap-1">{m.expertise.split(",").map(e => <span key={e} className="bg-blue-50 text-blue-700 text-xs px-1.5 py-0.5 rounded">{e.trim()}</span>)}</div>
-          : <span className="text-gray-300">—</span>}
-      </td>
-      <td className={`${tdCls} font-medium text-gray-900`}>{m.name}</td>
-      <td className={tdCls}>{m.company ?? <span className="text-gray-300">—</span>}</td>
-      <td className={tdCls}><span className="block max-w-48 truncate" title={m.bio ?? ""}>{m.bio ?? <span className="text-gray-300">—</span>}</span></td>
-      <td className={tdCls}>{m.email}</td>
-      <td className={tdCls}>
-        <button
-          onClick={() => { navigator.clipboard.writeText(`${appUrl}/book/${m.id}`); showMsg("링크 복사됨") }}
-          className="text-blue-600 hover:text-blue-800 text-xs underline whitespace-nowrap">
-          링크 복사
-        </button>
-      </td>
-      <td className={tdCls}>
-        {m.calendarConnected ? (
-          <span className="inline-flex items-center gap-1 bg-green-50 text-green-700 text-xs px-2 py-0.5 rounded-full font-medium">연결됨</span>
-        ) : (
-          <div className="flex flex-col gap-1">
-            <button
-              onClick={() => onSendInvite(m.id, m.name)}
-              className="inline-flex items-center justify-center gap-1 bg-amber-50 text-amber-700 text-xs px-2 py-1 rounded-lg font-medium hover:bg-amber-100 transition-colors border border-amber-200 whitespace-nowrap">
-              메일 요청
-            </button>
-            <button
-              onClick={handleCopyCalendarLink}
-              className="inline-flex items-center justify-center gap-1 bg-blue-50 text-blue-700 text-xs px-2 py-1 rounded-lg font-medium hover:bg-blue-100 transition-colors border border-blue-200 whitespace-nowrap">
-              요청링크
-            </button>
+    <>
+      <tr className="hover:bg-gray-50 transition-colors">
+        <td className={tdCls}>
+          {m.expertise
+            ? <div className="flex flex-wrap gap-1">{m.expertise.split(",").map(e => <span key={e} className="bg-blue-50 text-blue-700 text-xs px-1.5 py-0.5 rounded">{e.trim()}</span>)}</div>
+            : <span className="text-gray-300">—</span>}
+        </td>
+        <td className={`${tdCls} font-medium text-gray-900`}>{m.name}</td>
+        <td className={tdCls}>{m.company ?? <span className="text-gray-300">—</span>}</td>
+        <td className={tdCls}><span className="block max-w-36 truncate" title={m.bio ?? ""}>{m.bio ?? <span className="text-gray-300">—</span>}</span></td>
+        <td className={tdCls}>{m.email}</td>
+        <td className={tdCls}>
+          <button
+            onClick={() => { navigator.clipboard.writeText(`${appUrl}/book/${m.id}`); showMsg("링크 복사됨") }}
+            className="text-blue-600 hover:text-blue-800 text-xs underline whitespace-nowrap">
+            링크 복사
+          </button>
+        </td>
+
+        {/* 캘린더 연동 셀 */}
+        <td className={tdCls}>
+          <div className="flex flex-col gap-1.5 min-w-[140px]">
+            {statusBadge()}
+            {editingCalId ? (
+              <div className="flex flex-col gap-1">
+                <input
+                  value={calIdInput}
+                  onChange={e => setCalIdInput(e.target.value)}
+                  placeholder="캘린더 ID (보통 이메일)"
+                  className="border border-blue-300 rounded px-1.5 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 w-full"
+                />
+                <div className="flex gap-1">
+                  <button onClick={handleSaveCalendarId} disabled={saving}
+                    className="flex-1 bg-blue-600 text-white rounded px-2 py-1 text-xs font-medium disabled:opacity-50">
+                    {saving ? "저장중" : "저장"}
+                  </button>
+                  <button onClick={() => setEditingCalId(false)}
+                    className="text-gray-400 hover:text-gray-600 text-xs px-1">취소</button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-1">
+                <button
+                  onClick={async () => {
+                    if (!confirm(`"${m.name}" 멘토에게 캘린더 연동 요청 이메일을 발송하시겠습니까?`)) return
+                    const res = await fetch(`/api/admin/mentors/${m.id}/send-calendar-invite`, { method: "POST" })
+                    if (!res.ok) return showMsg("이메일 발송 실패", true)
+                    showMsg(`${m.name} 멘토에게 연동 요청 이메일 발송 완료`)
+                  }}
+                  className="text-xs bg-amber-50 text-amber-700 border border-amber-200 rounded px-2 py-0.5 hover:bg-amber-100 whitespace-nowrap">
+                  메일 요청
+                </button>
+                <button
+                  onClick={async () => {
+                    try {
+                      const res = await fetch(`/api/admin/mentors/${m.id}/send-calendar-invite`)
+                      const data = await res.json()
+                      if (!res.ok || !data.url) return showMsg("링크 생성 실패", true)
+                      await navigator.clipboard.writeText(data.url)
+                      showMsg(`${m.name} 멘토 연동 링크 복사됨`)
+                    } catch { showMsg("링크 복사 실패", true) }
+                  }}
+                  className="text-xs bg-blue-50 text-blue-700 border border-blue-200 rounded px-2 py-0.5 hover:bg-blue-100 whitespace-nowrap">
+                  링크 복사
+                </button>
+                {m.calendarId && (
+                  <button onClick={handleCheckShare} disabled={checkingShare}
+                    className="text-xs text-gray-500 hover:text-gray-700 underline whitespace-nowrap disabled:opacity-50">
+                    {checkingShare ? "확인중" : "공유확인"}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
-        )}
-      </td>
-      <td className={tdCls}>
-        <button onClick={() => onDelete(m.id, m.name)} className="text-red-400 hover:text-red-600 text-xs">삭제</button>
-      </td>
-    </tr>
+        </td>
+
+        <td className={tdCls}>
+          <button onClick={() => onDelete(m.id, m.name)} className="text-red-400 hover:text-red-600 text-xs">삭제</button>
+        </td>
+      </tr>
+
+      {/* 공유 안내 펼침 행 */}
+      {showGuide && (
+        <tr>
+          <td colSpan={8} className="px-4 py-3 bg-amber-50 border-b border-amber-100">
+            <div className="text-xs text-amber-800 space-y-1 max-w-2xl">
+              <p className="font-semibold">📅 멘토 캘린더 공유 방법 — 멘토에게 아래 안내를 전달하세요</p>
+              <ol className="list-decimal list-inside space-y-1 ml-1">
+                <li>Google Calendar(calendar.google.com) 접속</li>
+                <li>왼쪽 목록에서 본인 캘린더 옆 <strong>︙ → 설정 및 공유</strong> 클릭</li>
+                <li><strong>특정 사용자와 공유</strong> 섹션에서 <strong>+ 사람 추가</strong></li>
+                <li>이메일 입력: <code className="bg-amber-100 px-1 rounded font-mono">{saEmail || "서비스 계정 이메일 (관리자에게 확인)"}</code></li>
+                <li>권한: <strong>한가함/바쁨 정보만 보기</strong> 선택 후 보내기</li>
+              </ol>
+              <p className="text-amber-600">이후 관리자 화면에서 &lsquo;공유확인&rsquo;을 눌러 연동 상태를 확인하세요.</p>
+            </div>
+          </td>
+        </tr>
+      )}
+    </>
   )
 }
 

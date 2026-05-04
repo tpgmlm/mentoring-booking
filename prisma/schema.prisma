@@ -3,7 +3,7 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
@@ -63,6 +63,7 @@ model Mentor {
   bio           String?
   expertise     String?
   company       String?
+  calendarId    String?
   bookings      Booking[]
   assignments   Assignment[]
   calendarToken MentorCalendarToken?
